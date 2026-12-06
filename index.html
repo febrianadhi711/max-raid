@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Max Raid</title>
+<style>
+:root{
+  --bg:#12101f; --panel:#1b1830; --line:#332d57; --text:#ece9ff; --mute:#9d97c4;
+  --dyna:#ff2e7e; --dyna2:#ff7a3d; --shield:#4fd4ff; --ok:#5de0a3; --bad:#ff5a5a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 "Trebuchet MS","Segoe UI",sans-serif}
+body{padding:12px 14px 20px}
+h1{font-size:17px;margin:0 0 2px;letter-spacing:.2px}
+.sub{color:var(--mute);font-size:12px;margin-bottom:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.boss{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.boss .name{font-size:18px;font-weight:700}
+.stars{color:#ffd24a;letter-spacing:2px}
+.hpwrap{position:relative;height:20px;background:#0c0b17;border-radius:6px;overflow:hidden;margin:10px 0 4px;border:1px solid var(--line)}
+.hpbar{height:100%;background:linear-gradient(90deg,var(--dyna),var(--dyna2));transition:width .35s}
+.hpwrap.shielded{box-shadow:0 0 0 2px var(--shield),0 0 14px var(--shield)}
+.mark{position:absolute;top:0;bottom:0;width:2px;background:#fff8;}
+.mark.done{background:#fff3}
+.hptext{display:flex;justify-content:space-between;color:var(--mute);font-size:12px}
+.shield{display:flex;gap:5px;margin-top:10px;align-items:center}
+.shield .lbl{font-size:12px;color:var(--shield);width:62px}
+.pip{flex:1;height:14px;border-radius:3px;border:1px solid var(--shield);background:var(--shield);transition:.2s}
+.pip.off{background:transparent;opacity:.35}
+.shield.idle .pip{border-color:var(--line);background:transparent;opacity:.5}
+.row{display:flex;gap:8px;margin-top:8px}
+.row>*{flex:1}
+.counter{text-align:center}
+.counter .big{font-size:26px;font-weight:700}
+.counter .cap{font-size:12px;color:var(--mute)}
+.warn{color:var(--bad)}
+button{font:inherit;color:var(--text);background:#262147;border:1px solid var(--line);border-radius:7px;padding:8px 6px;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--shield);outline-offset:1px}
+button.hit{background:#1d3a52;border-color:var(--shield)}
+button.max{background:#52183a;border-color:var(--dyna)}
+button.danger{border-color:#6b2b2b}
+button:disabled{opacity:.35;cursor:not-allowed}
+label{display:block;font-size:12px;color:var(--mute);margin-bottom:3px}
+input,select{width:100%;background:#0c0b17;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 7px;font:inherit}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.banner{text-align:center;padding:10px;border-radius:8px;font-weight:700;margin-bottom:10px}
+.banner.win{background:#143a2a;color:var(--ok);border:1px solid var(--ok)}
+.banner.lose{background:#3a1616;color:var(--bad);border:1px solid var(--bad)}
+.note{font-size:11px;color:var(--mute);margin-top:6px}
+.sec{font-size:12px;color:var(--mute);margin:0 0 8px}
+.hidden{display:none}
+details summary{cursor:pointer;color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<h1>Max Raid Battle</h1>
+<div class="sub" id="role">Memuat…</div>
+<div id="app"></div>
+
+<script type="module">
+import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+
+const KEY = "com.poke5e.maxraid/state";
+const MAX_TURNS = 10, MAX_KOS = 4;
+
+// Nilai default per bintang. Sesuaikan di panel "Pengaturan raid" bila meja Anda berbeda.
+const PRESET = {
+  1:{bars:2, th:[50]},
+  2:{bars:3, th:[50]},
+  3:{bars:4, th:[50,25]},
+  4:{bars:5, th:[50,25]},
+  5:{bars:6, th:[75,50,25]}
+};
+
+const fresh = (stars=3) => ({
+  name:"Boss Dynamax", stars, hpMax:200, hp:200,
+  turn:1, kos:0,
+  bars:PRESET[stars].bars, th:[...PRESET[stars].th],
+  fired:[], shield:0, shieldOn:false, log:[]
+});
+
+let state = fresh();
+let isGM = false;
+const $ = s => document.querySelector(s);
+
+function status(s){
+  if (s.hp <= 0) return "win";
+  if (s.kos >= MAX_KOS || s.turn > MAX_TURNS) return "lose";
+  return "run";
+}
+
+async function save(next){
+  state = next;
+  render();
+  try { await OBR.room.setMetadata({[KEY]: state}); } catch(e){ console.error(e); }
+}
+const clone = () => JSON.parse(JSON.stringify(state));
+const addLog = (s,t) => { s.log.unshift(t); s.log = s.log.slice(0,8); };
+
+function damage(n){
+  const s = clone();
+  if (status(s)!=="run") return;
+  if (s.shieldOn){ addLog(s,`Damage ${n} tertahan Shield`); return save(s); }
+  let hp = s.hp - n;
+  // cari ambang Shield berikutnya yang terlewati
+  const sorted = [...s.th].sort((a,b)=>b-a);
+  for (const t of sorted){
+    if (s.fired.includes(t)) continue;
+    const limit = Math.ceil(s.hpMax * t / 100);
+    if (s.hp > limit && hp <= limit){
+      hp = limit;
+      s.fired.push(t);
+      s.shieldOn = true; s.shield = s.bars;
+      addLog(s,`HP boss turun ke ${t}% → Shield muncul (${s.bars} bar)`);
+      break;
+    }
+  }
+  s.hp = Math.max(0, hp);
+  if (s.hp===0) addLog(s,"Boss kalah!");
+  save(s);
+}
+
+function shieldHit(cost, label){
+  const s = clone();
+  if (!s.shieldOn || status(s)!=="run") return;
+  s.shield = Math.max(0, s.shield - cost);
+  addLog(s,`${label}: Shield −${cost}`);
+  if (s.shield===0){ s.shieldOn=false; addLog(s,"Shield pecah!"); }
+  save(s);
+}
+
+function nextTurn(){
+  const s = clone();
+  if (status(s)!=="run") return;
+  s.turn += 1;
+  addLog(s,`Masuk giliran ${Math.min(s.turn,MAX_TURNS)}`);
+  save(s);
+}
+function prevTurn(){ const s=clone(); s.turn=Math.max(1,s.turn-1); save(s); }
+function ko(d){ const s=clone(); s.kos=Math.min(MAX_KOS,Math.max(0,s.kos+d)); if(d>0) addLog(s,`Pokémon pingsan (${s.kos}/${MAX_KOS})`); save(s); }
+
+function applySettings(){
+  const s = clone();
+  s.name = $("#fName").value.trim() || "Boss Dynamax";
+  const stars = +$("#fStars").value;
+  const starsChanged = stars !== s.stars;
+  s.stars = stars;
+  const max = Math.max(1, +$("#fHp").value || 1);
+  s.hpMax = max; s.hp = Math.min(s.hp, max);
+  if (starsChanged){ s.bars = PRESET[stars].bars; s.th = [...PRESET[stars].th]; $("#fBars").value = s.bars; $("#fTh").value = s.th.join(", "); }
+  s.bars = Math.min(6, Math.max(1, +$("#fBars").value || s.bars));
+  const th = $("#fTh").value.split(/[,\s]+/).map(Number).filter(n=>n>0&&n<100);
+  s.th = th;
+  save(s);
+}
+
+function resetRaid(){
+  const s = fresh(state.stars);
+  s.name = state.name; s.hpMax = state.hpMax; s.hp = state.hpMax;
+  s.bars = state.bars; s.th = [...state.th];
+  save(s);
+}
+
+function render(){
+  const s = state, st = status(s);
+  const pct = Math.max(0, s.hp / s.hpMax * 100);
+  const marks = s.th.map(t=>`<div class="mark ${s.fired.includes(t)?"done":""}" style="left:${t}%"></div>`).join("");
+  const pips = Array.from({length:s.bars},(_,i)=>`<div class="pip ${s.shieldOn && i < s.shield ? "" : "off"}"></div>`).join("");
+  const turnShown = Math.min(s.turn, MAX_TURNS);
+  const banner = st==="win" ? `<div class="banner win">Boss dikalahkan — raid berhasil</div>`
+               : st==="lose" ? `<div class="banner lose">Raid gagal — ${s.kos>=MAX_KOS?"4 Pokémon pingsan":"batas 10 giliran habis"}</div>` : "";
+  const dis = (st!=="run") ? "disabled" : "";
+  const gmControls = isGM ? `
+    <div class="card">
+      <p class="sec">Beri damage ke HP boss</p>
+      <div class="row">
+        <input id="dmg" type="number" min="1" placeholder="Jumlah damage" aria-label="Jumlah damage">
+        <button id="bDmg" ${dis}>Terapkan</button>
+      </div>
+      <p class="sec" style="margin-top:12px">Serangan ke Shield (damage tidak berpengaruh)</p>
+      <div class="row">
+        <button class="hit" id="bHit" ${(!s.shieldOn||st!=="run")?"disabled":""}>Move biasa −1</button>
+        <button class="max" id="bMax" ${(!s.shieldOn||st!=="run")?"disabled":""}>Max Move −2</button>
+      </div>
+      <div class="note">Shield menahan damage ke HP dan semua efek status sampai pecah.</div>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-top:0">
+        <button id="bPrev">Giliran −</button>
+        <button id="bNext" ${dis}>Giliran berikutnya</button>
+      </div>
+      <div class="row">
+        <button id="bKoM">KO −1</button>
+        <button id="bKoP" class="danger" ${dis}>KO +1</button>
+      </div>
+    </div>
+    <details class="card">
+      <summary>Pengaturan raid</summary>
+      <div style="margin-top:10px">
+        <label for="fName">Nama boss</label><input id="fName" value="${esc(s.name)}">
+        <div class="grid2" style="margin-top:8px">
+          <div><label for="fStars">Bintang</label>
+            <select id="fStars">${[1,2,3,4,5].map(n=>`<option ${n===s.stars?"selected":""} value="${n}">${n}★</option>`).join("")}</select></div>
+          <div><label for="fHp">HP maksimum</label><input id="fHp" type="number" min="1" value="${s.hpMax}"></div>
+          <div><label for="fBars">Bar Shield (1–6)</label><input id="fBars" type="number" min="1" max="6" value="${s.bars}"></div>
+          <div><label for="fTh">Ambang Shield (% HP)</label><input id="fTh" value="${s.th.join(", ")}"></div>
+        </div>
+        <div class="row"><button id="bApply">Simpan pengaturan</button><button id="bReset" class="danger">Mulai ulang raid</button></div>
+        <div class="note">Jumlah bar dan ambang Shield per bintang diisi dengan nilai perkiraan. Ubah sesuai aturan meja Anda.</div>
+      </div>
+    </details>` : `<div class="note">Hanya GM yang bisa mengubah raid.</div>`;
+
+  $("#app").innerHTML = `
+    ${banner}
+    <div class="card">
+      <div class="boss"><span class="name">${esc(s.name)}</span><span class="stars">${"★".repeat(s.stars)}</span></div>
+      <div class="hpwrap ${s.shieldOn?"shielded":""}" role="img" aria-label="HP boss ${s.hp} dari ${s.hpMax}">
+        <div class="hpbar" style="width:${pct}%"></div>${marks}
+      </div>
+      <div class="hptext"><span>HP ${s.hp} / ${s.hpMax}</span><span>${Math.round(pct)}%</span></div>
+      <div class="shield ${s.shieldOn?"":"idle"}"><span class="lbl">${s.shieldOn?"Shield "+s.shield+"/"+s.bars:"Shield mati"}</span>${pips}</div>
+    </div>
+    <div class="row">
+      <div class="card counter"><div class="big ${s.turn>=MAX_TURNS?"warn":""}">${turnShown}<span style="font-size:15px;color:var(--mute)"> / ${MAX_TURNS}</span></div><div class="cap">Giliran</div></div>
+      <div class="card counter"><div class="big ${s.kos>=MAX_KOS-1?"warn":""}">${s.kos}<span style="font-size:15px;color:var(--mute)"> / ${MAX_KOS}</span></div><div class="cap">Pokémon pingsan</div></div>
+    </div>
+    ${gmControls}
+    ${s.log.length?`<div class="card"><p class="sec">Catatan</p>${s.log.map(l=>`<div class="note" style="margin:2px 0">${esc(l)}</div>`).join("")}</div>`:""}
+  `;
+  if (isGM) bind();
+}
+
+function bind(){
+  $("#bDmg")?.addEventListener("click",()=>{ const v=+$("#dmg").value; if(v>0) damage(v); });
+  $("#dmg")?.addEventListener("keydown",e=>{ if(e.key==="Enter"){ const v=+e.target.value; if(v>0) damage(v);} });
+  $("#bHit")?.addEventListener("click",()=>shieldHit(1,"Move biasa"));
+  $("#bMax")?.addEventListener("click",()=>shieldHit(2,"Max Move"));
+  $("#bNext")?.addEventListener("click",nextTurn);
+  $("#bPrev")?.addEventListener("click",prevTurn);
+  $("#bKoP")?.addEventListener("click",()=>ko(1));
+  $("#bKoM")?.addEventListener("click",()=>ko(-1));
+  $("#bApply")?.addEventListener("click",applySettings);
+  $("#bReset")?.addEventListener("click",resetRaid);
+}
+
+const esc = t => String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+OBR.onReady(async ()=>{
+  isGM = (await OBR.player.getRole()) === "GM";
+  $("#role").textContent = isGM ? "Mode GM" : "Mode pemain (hanya melihat)";
+  const meta = await OBR.room.getMetadata();
+  if (meta[KEY]) state = meta[KEY];
+  render();
+  OBR.room.onMetadataChange(m=>{ if (m[KEY]) { state = m[KEY]; render(); } });
+  OBR.player.onChange(async()=>{ const g=(await OBR.player.getRole())==="GM"; if(g!==isGM){ isGM=g; $("#role").textContent = g?"Mode GM":"Mode pemain (hanya melihat)"; render(); } });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "name": "Poke5e Max Raid",
+  "version": "1.0.0",
+  "manifest_version": 1,
+  "description": "Pelacak Max Raid Battle (Dynamax Boss) ala Pokémon Sword & Shield.",
+  "author": "Poke5e",
+  "icon": "/icon.svg",
+  "action": {
+    "title": "Max Raid",
+    "icon": "/icon.svg",
+    "popover": "/index.html",
+    "width": 400,
+    "height": 660
+  }
+}
